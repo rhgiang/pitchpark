@@ -1,9 +1,9 @@
 // Throw Sim pitches from face JSONs with the SHIPPED engine, for scripts/m7_realism.py.
 //   node scripts/m7_sim_pitches.mjs jobs.json out.json
 // jobs: [{face: path, seed, abs: [{game_pk, at_bat, stand, tto}]}] -> rows, one array per pitch
-// (COLS order). `face` is written by m7_export.build(stats_only), so a path has two knots.
+// (COLS order). A game_pk is one outing.
 import { readFileSync, writeFileSync } from "node:fs";
-import { rng, newAtBat, throwPitch } from "../web/src/face/engine.js";
+import { rng, newAtBat, newOuting, throwPitch } from "../web/src/face/engine.js";
 
 export const COLS = ["job", "game_pk", "at_bat", "pitch_number", "balls", "strikes", "stand", "pitch_type",
   "release_speed", "release_spin_rate", "spin_axis", "release_extension", "release_pos_x", "release_pos_z",
@@ -11,9 +11,9 @@ export const COLS = ["job", "game_pk", "at_bat", "pitch_number", "balls", "strik
 const [jobsPath, outPath] = process.argv.slice(2);
 const rows = [];
 JSON.parse(readFileSync(jobsPath)).forEach((job, j) => {
-  const face = JSON.parse(readFileSync(job.face)), r = rng(job.seed);
+  const face = JSON.parse(readFileSync(job.face)), r = rng(job.seed), days = {};
   for (const a of job.abs) {
-    let ab = newAtBat(face, { stand: a.stand, batter: "avg", tto: a.tto });
+    let ab = newAtBat(face, { stand: a.stand, batter: "avg", tto: a.tto, day: (days[a.game_pk] ??= newOuting(face, r)) });
     while (!ab.event) {
       const { ab: next, pitch: p } = throwPitch(face, ab, r);
       const s0 = p.sim.s[0], s1 = p.sim.s.at(-1);

@@ -252,13 +252,15 @@ python scripts/m6_transformer.py   # needs the seq extra: pip install -e .[seq]
 ## M7: Sim mode
 
 Sim mode chains the models: M6 picks the pitch, M2 generates it, M1 + M3 fly it and M4 shows it.
-`m7_export.py` writes the per-pitcher JSON the browser engine reads, and stops if the browser's
-quick re-aim drifts more than 0.5 in from a full re-simulation. Write-up: [`results/M7.md`](results/M7.md).
+`m7_export.py` writes the per-pitcher model JSON the browser engine reads; the browser draws and flies
+every pitch itself. Write-ups: [`results/M7.md`](results/M7.md), and
+[`results/M7-realism.md`](results/M7-realism.md) for the test of whether a classifier can tell Sim from real.
 
 ```bash
 python scripts/m7_export.py --all          # writes web/public/data/face/<slug>.json
 python scripts/m7_real_stats.py --all      # real held-out at-bat stats
 node scripts/m7_check.mjs --all            # simulated at-bats vs real
+python scripts/m7_realism.py               # can a classifier tell Sim's pitches from real ones?
 ```
 
 ## MCP server
@@ -284,7 +286,8 @@ which picks it up from `.mcp.json`. Install with `pip install -e .[mcp]`.
 | `scripts/m4_checks.py` | M4 checks: perceived velocity vs `effective_speed`, approach angles per pitch type. |
 | `src/pitchsim/pose/` | M5: video to 3D delivery (2D pose, lift, anchoring to Statcast). |
 | `src/pitchsim/sequence/` | M6: pitch-selection models. |
-| `src/pitchsim/face.py`, `scripts/m7_export.py` | M7: the pitch bank and export for Sim mode. |
+| `src/pitchsim/arm.py`, `src/pitchsim/face.py`, `scripts/m7_export.py` | M7: the arm with day-to-day changes, aiming, and the export for Sim mode. |
+| `src/pitchsim/realism.py`, `scripts/m7_realism.py` | M7: the real-or-sim detector. |
 | `src/pitchsim/mcp_tools.py`, `scripts/mcp_server.py` | The MCP server and the plain functions behind it. |
 | `web/` | The site (Three.js + Vite): cameras, HUD, pitcher figure, park in `web/src/park/`, Sim engine in `web/src/face/`. |
 | `src/pitchsim/synthetic.py` | Fake pitcher with known physics, for testing without the internet. |

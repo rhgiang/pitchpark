@@ -1,8 +1,9 @@
-// M7 "Face the pitcher": pure-JS at-bat engine over a face-1 JSON (no DOM).
+// M7 "Face the pitcher": pure-JS at-bat engine over a face-2 JSON (no DOM).
 // Python (scripts/m7_export.py) fits everything; this file only evaluates it and samples.
 // Ports: LogisticSeq.predict, LocationModel.mean/sample, hitter.zone_bin/HitterModel/HitterTable,
-// face.reaim_knots. Parity with Python is tested against face.parity in the fixture.
+// arm.sample_outing; flight.js flies the pitches. Parity with Python is tested against face.parity in the fixture.
 import { rng } from "../park/layout.js"; // mulberry32, already in the viewer
+import { fly, flyTo } from "./flight.js";
 
 export { rng };
 
@@ -34,7 +35,7 @@ const softmax = (z) => {
   return e.map((v) => v / t);
 };
 
-/** P(next pitch type | count, stand, prevType, tto), over the bank types only. */
+/** P(next pitch type | count, stand, prevType, tto), over the types Sim throws. */
 export function typeProbs(face, ctx) {
   const q = face.seq, cats = q.features.map((f) => q.categories[f]), vals = q.features.map((f) => featValue(f, ctx));
   const p = softmax(q.coef.map((row, k) => oneHotDot(cats, vals, row) + q.intercept[k]));
@@ -94,25 +95,43 @@ export function hitterProbs(face, stand, ctx, type, xz) {
   return Object.fromEntries(OUTCOMES.map((o, k) => [o, p[k]]));
 }
 
+const MPH_TO_FPS = 1 / 0.681818;
+const N_ARM = 8; // release x, z, extension, speed, spin, axis, push x, push z (arm.py ARM)
+const dot = (L, z) => L.map((row) => row.reduce((a, v, j) => a + v * z[j], 0));
+const normals = (r) => Array.from({ length: N_ARM / 2 }, () => normal2(r)).flat();
+
 /**
- * Shift Hermite knots so the plate end moves by exactly (dx, dz) ft; release untouched.
- * u = (y0 - y)/(y0 - y_end) runs 0 -> 1, positions gain u*(dx, dz), velocities gain
- * (dx, dz)*(-vy)/(y0 - y_end) (du/dt) so the tangents match. Port of face.reaim_knots.
+ * One outing's "day": how far each pitch type sits from his norm today (in pitch-to-pitch sds).
+ * A shift shared by all his pitches plus one per type; every pitch of the outing reuses it.
  */
-export function reaim(sim, dx, dz) {
-  const y0 = sim.s[0][1], y1 = sim.s.at(-1)[1];
-  if (y0 === y1) throw new Error("reaim needs knots spanning a distance in y");
-  const s = sim.s.map(([x, y, z, vx, vy, vz]) => {
-    const u = (y0 - y) / (y0 - y1), k = -vy / (y0 - y1);
-    return [x + u * dx, y, z + u * dz, vx + k * dx, vy, vz + k * dz];
-  });
-  return { s, T: sim.T };
+export function newOuting(face, r) {
+  const shared = dot(face.arm.day_shared, normals(r));
+  return Object.fromEntries(Object.keys(face.arm.types).map((t) => {
+    const own = dot(face.arm.day_type, normals(r));
+    return [t, own.map((v, i) => v + shared[i])];
+  }));
 }
 
-/** Fresh at-bat (id is caller-supplied so the same seed gives the same at-bat). batter "none": every pitch is a take. tto: times through the order (string). */
-export function newAtBat(face, { stand, batter = "avg", count = "0-0", tto = "1", id } = {}) {
+/** One pitch out of the hand: mean + sd * (day + scatter). day null = an average day. */
+export function sampleArm(face, type, day, r) {
+  const m = face.arm.types[type], u = r();
+  let c = 0;
+  for (let acc = m.weights[0]; u >= acc && c < m.weights.length - 1; acc += m.weights[c]) c++;
+  const e = dot(m.roots[c], normals(r));
+  return m.mean.map((mu, i) => mu + m.sd[i] * ((day?.[type][i] ?? 0) + m.means[c][i] + e[i]));
+}
+
+/** sampleArm's numbers as flight.js inputs. */
+export function armPitch(face, type, [x, z, ext, mph, rpm, axis, px, pz]) {
+  const { cd, eff } = face.arm.types[type];
+  return { release: [x, 60.5 - ext, z], speed_fps: mph * MPH_TO_FPS, spin_rpm: Math.max(rpm, 0),
+    spin_axis_deg: ((axis % 360) + 360) % 360, push: [px, pz], cd, eff, rho: face.arm.rho };
+}
+
+/** Fresh at-bat (id is caller-supplied so the same seed gives the same at-bat). batter "none": every pitch is a take. tto: times through the order (string). day: newOuting's result. */
+export function newAtBat(face, { stand, batter = "avg", count = "0-0", tto = "1", day = null, id } = {}) {
   const [balls, strikes] = count.split("-").map(Number);
-  return { id: id ?? "face-ab", stand, batter, tto, generated: true, pitches: [], balls, strikes, event: null };
+  return { id: id ?? "face-ab", stand, batter, tto, day, generated: true, pitches: [], balls, strikes, event: null };
 }
 
 /** Count after a result. foul with 2 strikes leaves it unchanged; whiff (incl. foul tip) is a strike. */
@@ -134,15 +153,16 @@ function draw(probs, r) {
   return keys.at(-1); // float round-off at u ~ 1
 }
 
-/** Throw one sampled pitch. Returns {ab (new), pitch}. Draw order: type, target, bank, outcome, tip. */
+/** Throw one sampled pitch. Returns {ab (new), pitch}. Draw order: type, target, arm, outcome, tip. */
 export function throwPitch(face, ab, r) {
   if (ab.event) throw new Error("at-bat is over");
   const count = `${ab.balls}-${ab.strikes}`, prev = ab.pitches.at(-1);
   const ctx = { count, stand: ab.stand, prevType: prev ? prev.pitch_type : "start", tto: ab.tto ?? "1" };
   const probs = typeProbs(face, ctx), type = draw(probs, r);
   const target = sampleTarget(face, type, ctx, r);
-  const bank = face.bank[type], e = bank[Math.min(Math.floor(r() * bank.length), bank.length - 1)];
-  const dx = target[0] - e.aim[0], dz = target[1] - e.aim[1];
+  const y = sampleArm(face, type, ab.day, r), p = armPitch(face, type, y);
+  const sim = flyTo(p, target), end = sim.s.at(-1);
+  const noSpin = fly({ ...p, eff: 0, push: [0, 0] }, sim.s[0].slice(3)).s.at(-1);
   const strike = isStrike(face, ab.stand, target);
 
   let outcome = "take", description = strike ? "called_strike" : "ball";
@@ -157,14 +177,14 @@ export function throwPitch(face, ab, r) {
   const pitch = {
     pitch_number: ab.pitches.length + 1, balls: ab.balls, strikes: ab.strikes,
     pitch_type: type, pitch_name: face.types[type].name, status: "ok",
-    speed_mph: e.speed_mph, spin_rpm: e.spin_rpm, spin_axis_deg: e.spin_axis_deg,
-    arm_angle_deg: face.types[type].arm_angle_deg, extension_ft: e.extension_ft, release: e.release,
+    speed_mph: y[3], spin_rpm: p.spin_rpm, spin_axis_deg: p.spin_axis_deg,
+    arm_angle_deg: face.types[type].arm_angle_deg, extension_ft: y[2], release: p.release,
     sz_top_ft: face.zone[ab.stand].top_ft, sz_bot_ft: face.zone[ab.stand].bot_ft,
     description, events: nc.event, real: null, generated: true,
-    sim: reaim(e.sim, dx, dz), plate_sim: [e.plate[0] + dx, e.plate[1] + dz, e.plate[2]],
-    // break is vs a no-spin flight at the bank aim; the re-aim keeps it (first-order shift)
+    sim, plate_sim: [end[0], end[2], sim.T],
+    // break is vs a no-spin flight released the same way
     tunnel: { vaa_deg: null, haa_deg: null, perceived_mph: null, sep_prev_in: null,
-      break_x_in: e.break_in[0], break_z_in: e.break_in[1] },
+      break_x_in: (end[0] - noSpin[0]) * 12, break_z_in: (end[2] - noSpin[2]) * 12 },
     outcome, why: { p: probs[type], count, stand: ab.stand },
   };
   return { ab: { ...ab, pitches: [...ab.pitches, pitch], balls: nc.balls, strikes: nc.strikes, event: nc.event }, pitch };

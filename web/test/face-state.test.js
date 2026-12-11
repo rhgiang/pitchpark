@@ -41,10 +41,10 @@ test("after facePitch, shownPaths is the generated sim path, in every mode", () 
 
 test("switching back to replay restores ab, pitch and t exactly", () => {
   const base = { ...replay(), abIndex: 3, pitchIndex: 2, t: 0.1, view: "side" };
-  const s = run(base, { type: "enterFace", face, seed: 1 }, { type: "facePitch" }, { type: "tick", dt: 0.5 },
+  const s = run(base, { type: "enterFace", face, seed: 4 }, { type: "facePitch" }, { type: "tick", dt: 0.5 },
     { type: "facePitch" });
   assert.equal(s.kind, "face");
-  // seed 1: the first pitch is put in play, which ends the at-bat, so the second throw is ignored
+  // seed 4: the first pitch is put in play, which ends the at-bat, so the second throw is ignored
   assert.equal(s.face.ab.pitches.length, 1);
   assert.equal(s.face.ab.event, "in_play");
   const back = run(s, { type: "leaveFace" });

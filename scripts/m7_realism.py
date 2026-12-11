@@ -74,7 +74,7 @@ def real_pitches(slug: str) -> pd.DataFrame:
 def _build_fold(args) -> str:
     slug, k, held, path = args
     with contextlib.redirect_stdout(io.StringIO()):
-        face, _ = build(slug, False, held_out=held, stats_only=True)
+        face = build(slug, False, held_out=held)
     path.write_text(json.dumps(face))
     return f"{slug} fold {k}: {sorted(face['types'])}"
 

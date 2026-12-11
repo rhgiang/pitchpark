@@ -71,7 +71,7 @@ def detector_auc(real: pd.DataFrame, sim: pd.DataFrame, groups: list[str], seed:
     """(mean, sd over folds) held-out AUC of real-vs-sim using BASE + these GROUPS.
 
     Leave one fold out: a fold is a set of real games plus the pitches of the sim that was fitted
-    without those games. So the detector is never scored on a game, or a bank pitch, it trained on.
+    without those games. So the detector is never scored on a game it trained on.
     """
     cols = BASE + [c for g in groups for c in GROUPS[g]]
     X = np.vstack([real[cols].to_numpy(float), sim[cols].to_numpy(float)])
