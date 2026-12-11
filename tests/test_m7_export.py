@@ -15,7 +15,7 @@ FIX = ROOT / "web" / "test" / "fixtures" / "face-synthetic.json"
 
 def test_layout_and_label():
     d = json.load(open(FIX))
-    assert d["meta"]["schema"] == "face-2" and d["meta"]["synthetic"] is True
+    assert d["meta"]["schema"] == "face-3" and d["meta"]["synthetic"] is True
     assert d["meta"]["label"] == "Simulated (M2 + M1/M3, picked by M6)"
     assert set(d["seq"]["classes"]) == set(d["arm"]["types"]) == set(d["types"]) == set(d["location"])
     assert set(d["hitter"]) == {"L", "R"} and set(d["zone"]) == {"L", "R"}

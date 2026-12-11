@@ -1,6 +1,6 @@
-// M7 "Face the pitcher": pure-JS at-bat engine over a face-2 JSON (no DOM).
+// M7 "Face the pitcher": pure-JS at-bat engine over a face-3 JSON (no DOM).
 // Python (scripts/m7_export.py) fits everything; this file only evaluates it and samples.
-// Ports: LogisticSeq.predict, LocationModel.mean/sample, hitter.zone_bin/HitterModel/HitterTable,
+// Ports: LogisticSeq.predict, LocationModel.mean, hitter.zone_bin/HitterModel/HitterTable,
 // arm.sample_outing; flight.js flies the pitches. Parity with Python is tested against face.parity in the fixture.
 import { rng } from "../park/layout.js"; // mulberry32, already in the viewer
 import { fly, flyTo } from "./flight.js";
@@ -55,13 +55,6 @@ const normal2 = (r) => { // Box-Muller: two independent standard normals
   return [m * Math.cos(2 * Math.PI * v), m * Math.sin(2 * Math.PI * v)];
 };
 
-/** Draw the final plate crossing [x, z] ft: mean + L z, L = Cholesky(cov). No extra scatter. */
-export function sampleTarget(face, type, ctx, r) {
-  const [[a, b], [, c]] = face.location[type].cov, m = locationMean(face, type, ctx);
-  const l11 = Math.sqrt(a), l21 = b / l11, l22 = Math.sqrt(c - l21 * l21), [z1, z2] = normal2(r);
-  return [m[0] + l11 * z1, m[1] + l21 * z1 + l22 * z2];
-}
-
 /** Signed distance (inches, negative inside) from the edge of the zone grown by one ball radius. */
 function edgeIn(x, z, top, bot) {
   const dx = Math.abs(x) - HALF_W_FT, dz = Math.max(bot - BALL_R_FT - z, z - (top + BALL_R_FT));
@@ -96,7 +89,7 @@ export function hitterProbs(face, stand, ctx, type, xz) {
 }
 
 const MPH_TO_FPS = 1 / 0.681818;
-const N_ARM = 8; // release x, z, extension, speed, spin, axis, push x, push z (arm.py ARM)
+const N_ARM = 10; // release x, z, extension, speed, spin, axis, push x, push z, miss x, miss z (arm.py ARM)
 const dot = (L, z) => L.map((row) => row.reduce((a, v, j) => a + v * z[j], 0));
 const normals = (r) => Array.from({ length: N_ARM / 2 }, () => normal2(r)).flat();
 
@@ -153,14 +146,15 @@ function draw(probs, r) {
   return keys.at(-1); // float round-off at u ~ 1
 }
 
-/** Throw one sampled pitch. Returns {ab (new), pitch}. Draw order: type, target, arm, outcome, tip. */
+/** Throw one sampled pitch. Returns {ab (new), pitch}. Draw order: type, arm, outcome, tip. */
 export function throwPitch(face, ab, r) {
   if (ab.event) throw new Error("at-bat is over");
   const count = `${ab.balls}-${ab.strikes}`, prev = ab.pitches.at(-1);
   const ctx = { count, stand: ab.stand, prevType: prev ? prev.pitch_type : "start", tto: ab.tto ?? "1" };
   const probs = typeProbs(face, ctx), type = draw(probs, r);
-  const target = sampleTarget(face, type, ctx, r);
   const y = sampleArm(face, type, ab.day, r), p = armPitch(face, type, y);
+  // average spot for this situation + this pitch's miss, drawn together with its release and movement
+  const m = locationMean(face, type, ctx), target = [m[0] + y[8], m[1] + y[9]];
   const sim = flyTo(p, target), end = sim.s.at(-1);
   const noSpin = fly({ ...p, eff: 0, push: [0, 0] }, sim.s[0].slice(3)).s.at(-1);
   const strike = isStrike(face, ab.stand, target);

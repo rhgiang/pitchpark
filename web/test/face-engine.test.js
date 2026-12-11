@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { rng, typeProbs, locationMean, sampleTarget, hitterProbs, isStrike, zoneBin,
+import { rng, typeProbs, locationMean, hitterProbs, isStrike, zoneBin,
   newAtBat, newOuting, sampleArm, armPitch, throwPitch, nextCount } from "../src/face/engine.js";
 import { fly, flyTo } from "../src/face/flight.js";
 
@@ -73,15 +73,14 @@ test("sampled types match typeProbs (chi-square, 20k draws, seed 1)", () => {
   assert.ok(chi < 16.27, `chi2 ${chi}`);
 });
 
-test("sampled targets match mean and cov (20k draws, 3 se)", () => {
-  const t = "FF", n = 20000, r = rng(2), m = locationMean(face, t, ctx0), c = face.location[t].cov;
-  const xs = Array.from({ length: n }, () => sampleTarget(face, t, ctx0, r));
-  const mean = [0, 1].map((k) => xs.reduce((a, v) => a + v[k], 0) / n);
-  for (const k of [0, 1]) assert.ok(Math.abs(mean[k] - m[k]) < 3 * Math.sqrt(c[k][k] / n));
-  const cov = (a, b) => xs.reduce((s, v) => s + (v[a] - mean[a]) * (v[b] - mean[b]), 0) / (n - 1);
-  for (const [a, b] of [[0, 0], [1, 1], [0, 1]]) {
-    assert.ok(Math.abs(cov(a, b) - c[a][b]) < 0.05 * Math.sqrt(c[0][0] * c[1][1]), `cov ${a}${b}`);
-  }
+test("a pitch crosses at its situation's average spot plus the miss drawn with its release", () => {
+  const r = rng(9), twin = rng(9), ab = newAtBat(face, { stand: "R" });
+  const { pitch } = throwPitch(face, ab, r);
+  twin(); // the pitch-type draw
+  const y = sampleArm(face, pitch.pitch_type, null, twin), m = locationMean(face, pitch.pitch_type, ctx0);
+  assert.equal(y.length, face.arm.features.length);
+  assert.equal(pitch.extension_ft, y[2]);
+  for (const k of [0, 1]) assert.ok(Math.abs(pitch.plate_sim[k] - (m[k] + y[8 + k])) < 1e-3);
 });
 
 test("two-strike foul keeps count, foul tip strikes out", () => {
@@ -142,7 +141,7 @@ test("sampleArm has the fitted mean and spread; a day shifts every pitch of that
   const plain = draw(null), mu = avg(plain), sd = Math.sqrt(avg(plain.map((v) => (v - mu) ** 2)));
   assert.ok(Math.abs(mu - m.mean[3]) < 4 * m.sd[3] / Math.sqrt(n), `${mu} ${m.mean[3]}`);
   assert.ok(Math.abs(sd / m.sd[3] - 1) < 0.1, `${sd} ${m.sd[3]}`);
-  const day = { FF: [0, 0, 0, 2, 0, 0, 0, 0] };
+  const day = { FF: [0, 0, 0, 2, 0, 0, 0, 0, 0, 0] };
   assert.ok(Math.abs(avg(draw(day)) - m.mean[3] - 2 * m.sd[3]) < 4 * m.sd[3] / Math.sqrt(n));
   assert.deepEqual(Object.keys(newOuting(face, r)).sort(), Object.keys(face.types).sort());
 });
