@@ -13,7 +13,7 @@ from scipy.optimize import least_squares
 
 from pitchsim.export import KNOT_S, _sampled
 from pitchsim.generative import fit_pitch_type, generated_release_state, sample
-from pitchsim.physics import FRONT_OF_PLATE_Y, PhysicsParams, simulate
+from pitchsim.physics import FRONT_OF_PLATE_Y, PhysicsParams, simulate, simulate_batch
 from pitchsim.seam import predict_push
 from pitchsim.validation import FT_PER_S_TO_MPH
 
@@ -55,6 +55,34 @@ def aim_velocity(rel_pos_ft, speed_fps: float, spin_rpm: float, axis_deg: float,
     return _direction(sol.x[0], sol.x[1], speed_fps)
 
 
+def aim_velocities(rel_pos_ft, speed_fps, spin_rpm, axis_deg, params: PhysicsParams, push,
+                   target_xz_ft) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """`aim_velocity` for N pitches at once: (v0, plate pos, plate velocity, flight time).
+
+    Fixed-point "aim off": throw straight at a point, see how far it misses, move the point by
+    the miss, repeat. Gravity and spin barely depend on a degree of direction, so it converges in
+    a few rounds, and simulate_batch flies all N pitches in each one (per-pitch least squares made
+    an export take ~9 minutes). Raises like aim_velocity if any pitch misses by > 0.01 in.
+    """
+    pos, speed = np.asarray(rel_pos_ft, float), np.asarray(speed_fps, float)
+    target = np.broadcast_to(np.asarray(target_xz_ft, float), (len(pos), 2))
+    aim, run = target.copy(), pos[:, 1] - FRONT_OF_PLATE_Y
+    for _ in range(12):
+        d = np.column_stack([(aim[:, 0] - pos[:, 0]) / run, -np.ones(len(pos)),
+                             (aim[:, 1] - pos[:, 2]) / run])
+        v = speed[:, None] * d / np.linalg.norm(d, axis=1, keepdims=True)
+        p1, v1, t = simulate_batch(pos, v, spin_rpm, axis_deg, params.cd, params.spin_efficiency,
+                                   rho=params.rho, extra_acc=np.asarray(push, float))
+        miss = p1[:, [0, 2]] - target
+        worst = float(np.hypot(*miss.T).max() * 12)
+        if worst < 1e-4:
+            break
+        aim = aim - miss
+    if not worst <= 0.01:       # also catches NaN
+        raise ValueError(f"aim_velocities did not converge: worst plate miss {worst:.4f} in")
+    return v, p1, v1, t
+
+
 def reaim_knots(sim: dict, dx_ft: float, dz_ft: float) -> dict:
     """Shift Hermite knots so the plate end moves by exactly (dx, dz); release is untouched.
 
@@ -77,7 +105,7 @@ def reaim_knots(sim: dict, dx_ft: float, dz_ft: float) -> dict:
 
 
 def make_bank(train: pd.DataFrame, rho, fits: dict, loc_means: dict, n_per_type: int = 200,
-              seed: int = 0) -> dict[str, list[dict]]:
+              seed: int = 0, full_path: bool = True) -> dict[str, list[dict]]:
     """Per pitch type, n M2 pitches aimed (M1 + M3) at that type's mean plate location.
 
     train: seam.fit_pitch_types training frame (rho and release angles present). rho: scalar or
@@ -85,7 +113,8 @@ def make_bank(train: pd.DataFrame, rho, fits: dict, loc_means: dict, n_per_type:
     Entries: sim knots, plate [x, z, T], aim [x, z], release [x, y, z], speed_mph, spin_rpm,
     spin_axis_deg, extension_ft, push [x, z] (needed to re-simulate), break_in [x, z] (real
     plate minus a no-spin flight, as in the export). The sampled release seam features are
-    release-only, so predict_push is valid on them.
+    release-only, so predict_push is valid on them. full_path=False stores only the first and last
+    knot (fast; for statistics, not for drawing).
     """
     rho_med = float(np.median(rho))
     bank = {}
@@ -100,20 +129,23 @@ def make_bank(train: pd.DataFrame, rho, fits: dict, loc_means: dict, n_per_type:
         params = PhysicsParams(cd=tf.cd, spin_efficiency=tf.eff, rho=rho_med)
         p0 = PhysicsParams(cd=tf.cd, spin_efficiency=0.0, rho=rho_med)
         aim = np.asarray(loc_means[ptype], float)
+        spin, axis = gen["release_spin_rate"].to_numpy(), gen["spin_axis"].to_numpy()
+        v, p1, v1, t1 = aim_velocities(pos, speed, spin, axis, params, push, aim)
+        plate0, _, _ = simulate_batch(pos, v, spin, axis, p0.cd, 0.0, rho=rho_med)
         entries = []
         for i in range(len(gen)):
-            spin, axis = float(gen["release_spin_rate"].iloc[i]), float(gen["spin_axis"].iloc[i])
-            v = aim_velocity(pos[i], speed[i], spin, axis, params, push[i], aim)
-            tr = simulate(pos[i], v, spin, axis, params, extra_acc=push[i])
-            sim, plate, _ = _sampled(tr, KNOT_S)
-            tr0 = simulate(pos[i], v, spin, axis, p0)
-            _, plate0, _ = _sampled(tr0, KNOT_S)
+            if full_path:
+                tr = simulate(pos[i], v[i], spin[i], axis[i], params, extra_acc=push[i])
+                sim, plate, _ = _sampled(tr, KNOT_S)
+            else:
+                sim = {"s": [[*pos[i], *v[i]], [*p1[i], *v1[i]]], "T": float(t1[i])}
+                plate = [float(p1[i, 0]), float(p1[i, 2]), float(t1[i])]
             entries.append({
                 "sim": sim, "plate": plate, "aim": aim.tolist(), "release": pos[i].tolist(),
-                "speed_mph": float(gen["release_speed"].iloc[i]), "spin_rpm": spin,
-                "spin_axis_deg": axis, "extension_ft": float(gen["release_extension"].iloc[i]),
+                "speed_mph": float(gen["release_speed"].iloc[i]), "spin_rpm": float(spin[i]),
+                "spin_axis_deg": float(axis[i]), "extension_ft": float(gen["release_extension"].iloc[i]),
                 "push": push[i].tolist(),
-                "break_in": [(plate[0] - plate0[0]) * 12, (plate[1] - plate0[1]) * 12]})
+                "break_in": [float(plate[0] - plate0[i, 0]) * 12, float(plate[1] - plate0[i, 2]) * 12]})
         bank[ptype] = entries
     return bank
 

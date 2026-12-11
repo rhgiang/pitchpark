@@ -78,10 +78,17 @@ def _softmax_coef(lr):
     return w, b
 
 
-def load_real(slug: str):
-    """(newest-season cleaned frame with rho, pooled context+location frame, season, raw)."""
+def load_real(slug: str, held_out=None):
+    """(newest-season cleaned frame with rho, pooled context+location frame, season, raw).
+
+    held_out: game_pks no model may train on (a `split` column, which split_by_game obeys). The
+    default is each frame's own random split, and those differ: the arm's training games
+    overlap M6's held-out ones. A test of the whole sim must pass one shared set of games.
+    """
     pid, _ = SLUGS[slug]
     raw = load_seasons(sorted(RAW_DIR.glob(f"{pid}_*.csv")))
+    if held_out is not None:
+        raw = raw.assign(split=np.where(raw["game_pk"].isin(held_out), "test", "train"))
     season = int(raw["game_year"].max())
     new = clean(raw[raw["game_year"] == season].reset_index(drop=True))
     rho = add_air_density(new, fetch_game_conditions(new["game_pk"].unique()))["rho"]
@@ -89,8 +96,11 @@ def load_real(slug: str):
     return new.assign(rho=rho.to_numpy()), pooled, season, raw
 
 
-def build(slug: str, synthetic: bool) -> tuple[dict, list[dict]]:
-    """(face JSON dict, reaim gate rows) for one pitcher."""
+def build(slug: str, synthetic: bool, held_out=None, stats_only: bool = False) -> tuple[dict, list[dict]]:
+    """(face JSON dict, reaim gate rows) for one pitcher.
+
+    held_out: see load_real. stats_only: no drawable paths and no re-aim gate (fast; never shipped).
+    """
     if synthetic:
         raw = synthetic_at_bats(seed=SEED)
         season = int(raw["game_year"].max())
@@ -98,7 +108,7 @@ def build(slug: str, synthetic: bool) -> tuple[dict, list[dict]]:
         pooled = m6_location.add_location(add_context(raw).dropna(subset=["pitch_type"]))
         short = "synthetic"
     else:
-        new, pooled, season, raw = load_real(slug)
+        new, pooled, season, raw = load_real(slug, held_out)
         short = SLUGS[slug][1]
 
     # --- M2 + M3 on the newest season's training games
@@ -106,6 +116,7 @@ def build(slug: str, synthetic: bool) -> tuple[dict, list[dict]]:
     train_new = train_new.dropna(subset=M2_FEATURES)
     # --- M6 on pooled seasons' training games
     train, _ = split_by_game(pooled, seed=SEED)
+    train = train.drop(columns="split", errors="ignore")   # the tuners split train again, at random
     train_loc = train.dropna(subset=["x_ft", "z_ft"])
 
     all_types = sorted(set(pooled["pitch_type"]) | set(new["pitch_type"]))
@@ -133,21 +144,20 @@ def build(slug: str, synthetic: bool) -> tuple[dict, list[dict]]:
 
     # --- aimed bank (M2 mixture arm, M1 + M3 flight)
     bank = _round(make_bank(train_new, train_new["rho"].to_numpy(), {t: fits[t] for t in types},
-                            loc_means, n_per_type=200, seed=SEED))
+                            loc_means, n_per_type=200, seed=SEED, full_path=not stats_only))
 
     # --- re-aim gate: targets from each type's location model across the training contexts
     rng = np.random.default_rng(SEED)
     rho_med = float(np.median(train_new["rho"]))
     params = {t: PhysicsParams(cd=fits[t].cd, spin_efficiency=fits[t].eff, rho=rho_med) for t in types}
     sub, targets = {}, {}
-    for t in types:
+    for t in ([] if stats_only else types):
         sub[t] = bank[t][:N_GATE]
         rows = train_loc[train_loc["pitch_type"] == t]
         ctx = rows.iloc[rng.integers(0, len(rows), N_GATE)]
         targets[t] = locs[t].sample(ctx, rng)
-    err = reaim_error_in(sub, targets, params)
     gate = []
-    for t, g in err.groupby("pitch_type"):
+    for t, g in [] if stats_only else reaim_error_in(sub, targets, params).groupby("pitch_type"):
         off = np.hypot(g["target_x_ft"] - loc_means[t][0], g["target_z_ft"] - loc_means[t][1])
         gate.append({"pitcher": slug, "type": t, "n": len(g),
                      "median_in": g.path_in.median(), "p95_in": g.path_in.quantile(0.95),

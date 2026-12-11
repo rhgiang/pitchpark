@@ -3,7 +3,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from pitchsim.face import aim_velocity, make_bank, plate_crossing, reaim_error_in, reaim_knots
+from pitchsim.face import aim_velocities, aim_velocity, make_bank, plate_crossing, reaim_error_in, reaim_knots
 from pitchsim.seam import TypeFit, fit_fixed
 from pitchsim.physics import PhysicsParams, simulate
 
@@ -100,3 +100,13 @@ def test_reaim_error_small_for_1_to_2_ft_offsets():
     tg = {"FF": np.array([[1.5, 1.5], [-2.0, 3.0]])}      # offsets (1.5, -1.0) and (-2.0, 0.5)
     err = reaim_error_in(bank, tg, params)
     assert (err["path_in"] < 0.5).all() and (err["plate_in"] < 0.01).all()
+
+
+def test_batch_aim_matches_single_aim():
+    p = PhysicsParams(cd=0.33, spin_efficiency=0.9, rho=0.0740)
+    pos = np.array([[-1.8, 54.0, 5.9], [2.0, 53.5, 5.5]])
+    push, tg = np.array([[2.0, -3.0], [0.0, 0.0]]), np.array([[0.3, 2.2], [-1.5, 0.4]])
+    v, p1, _, _ = aim_velocities(pos, [140.0, 125.0], [2300.0, 2700.0], [210.0, 60.0], p, push, tg)
+    assert np.abs(p1[:, [0, 2]] - tg).max() * 12 < 0.01
+    one = aim_velocity(pos[0], 140.0, 2300.0, 210.0, p, push[0], tg[0])
+    assert np.allclose(v[0], one, atol=2e-3)
