@@ -1,7 +1,7 @@
 // Viewer state as a pure reducer (no Three.js, no DOM) so it tests in Node.
 // The data is one pitcher's export (scripts/export_viewer.py): held-out at-bats, pitches in order.
 import { duration, expandKnots } from "./trajectory.js";
-import { rng, newAtBat, throwPitch } from "./face/engine.js";
+import { rng, newAtBat, newOuting, throwPitch } from "./face/engine.js";
 
 export const MODES = ["real", "sim", "ghost"]; // "Statcast fit", "M1 + M3", both
 export const SPEEDS = [1, 0.25, 0.1];
@@ -166,14 +166,14 @@ function enterFace(s, { face, seed = 0, opts = {} }) {
   const o = { stand: "R", batter: "avg", call: false, startCount: "0-0", paceS: PACES.real, ...opts };
   const stash = { abIndex: s.abIndex, pitchIndex: s.pitchIndex, t: s.t, playing: s.playing, seen: s.seen,
     wantMode: s.wantMode, view: s.view };
-  const f = { data: face, ab: null, rng: rng(seed), n: 0, opts: o };
+  const r = rng(seed), f = { data: face, ab: null, rng: r, day: newOuting(face, r), n: 0, opts: o }; // one Sim visit = one outing
   return newFaceAtBat({ ...s, kind: "face", stash, view: FACE_VIEW, face: f });
 }
 
 /** A fresh at-bat from the options (unique id per at-bat), nothing thrown yet. */
 function newFaceAtBat(s) {
   const f = s.face, n = f.n + 1, o = f.opts;
-  const ab = newAtBat(f.data, { stand: o.stand, batter: o.batter, count: o.startCount, id: `face-ab-${n}` });
+  const ab = newAtBat(f.data, { stand: o.stand, batter: o.batter, count: o.startCount, day: f.day, id: `face-ab-${n}` });
   return derive({ ...s, face: { ...f, ab, n }, pitchIndex: -1, t: 0 - preroll(s), playing: false, seen: 0 });
 }
 

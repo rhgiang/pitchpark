@@ -15,9 +15,9 @@ FIX = ROOT / "web" / "test" / "fixtures" / "face-synthetic.json"
 
 def test_layout_and_label():
     d = json.load(open(FIX))
-    assert d["meta"]["schema"] == "face-1" and d["meta"]["synthetic"] is True
+    assert d["meta"]["schema"] == "face-2" and d["meta"]["synthetic"] is True
     assert d["meta"]["label"] == "Simulated (M2 + M1/M3, picked by M6)"
-    assert set(d["seq"]["classes"]) == set(d["bank"]) == set(d["types"]) == set(d["location"])
+    assert set(d["seq"]["classes"]) == set(d["arm"]["types"]) == set(d["types"]) == set(d["location"])
     assert set(d["hitter"]) == {"L", "R"} and set(d["zone"]) == {"L", "R"}
     assert all("foul_tip_share" in h for h in d["hitter"].values())
 
@@ -25,14 +25,14 @@ def test_layout_and_label():
 def test_rare_type_absent_from_bank_is_never_in_seq_classes():
     d = json.load(open(FIX))
     for e in d["excluded"]:
-        assert e["type"] not in d["seq"]["classes"] and e["type"] not in d["bank"]
+        assert e["type"] not in d["seq"]["classes"] and e["type"] not in d["arm"]["types"]
 
 
 def test_parity_block():
     d = json.load(open(FIX))
     assert len(d["parity"]) == 20
     p = d["parity"][0]
-    assert {"ctx", "type", "type_probs", "loc_mean", "hitter", "reaim"} <= set(p)
+    assert {"ctx", "type", "type_probs", "loc_mean", "hitter", "flight"} <= set(p)
     assert abs(sum(p["type_probs"].values()) - 1) < 1e-9
 
 

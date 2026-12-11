@@ -100,7 +100,7 @@ export function buildFaceUi({ reveal, guess }) {
   function reset(state) { // leaving Sim, or a different pitcher: the score starts over (new at-bats keep it)
     if (state.kind !== "face") { slug = null; scores = []; phase = "idle"; open = false; render(null); return; }
     if (slug !== state.slug) { slug = state.slug; scores = []; phase = "idle"; open = false; reveal.hidden = guess.hidden = true; }
-    face = state.face.data; stand = state.face.ab.stand; types = Object.keys(face.bank);
+    face = state.face.data; stand = state.face.ab.stand; types = Object.keys(face.types);
   }
 
   document.addEventListener("face:thrown", (e) => {

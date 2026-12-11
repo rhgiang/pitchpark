@@ -1,15 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { rng, typeProbs, locationMean, sampleTarget, hitterProbs, isStrike, zoneBin, reaim,
-  newAtBat, throwPitch, nextCount } from "../src/face/engine.js";
+import { rng, typeProbs, locationMean, sampleTarget, hitterProbs, isStrike, zoneBin,
+  newAtBat, newOuting, sampleArm, armPitch, throwPitch, nextCount } from "../src/face/engine.js";
+import { fly, flyTo } from "../src/face/flight.js";
 
 // SYNTHETIC fixture (synthetic_at_bats): engine tests only, never real results.
 const face = JSON.parse(readFileSync(new URL("./fixtures/face-synthetic.json", import.meta.url)));
 const ctx0 = { count: "0-0", stand: "R", prevType: "start", tto: "1" };
 
-test("parity with Python: type probs, location mean, zone bin, hitter probs, reaim", () => {
-  let eP = 0, eL = 0, eH = 0, eR = 0;
+test("parity with Python: type probs, location mean, zone bin, hitter probs, flight", () => {
+  let eP = 0, eL = 0, eH = 0, eF = 0, eA = 0;
   for (const c of face.parity) {
     const p = typeProbs(face, c.ctx);
     for (const [t, v] of Object.entries(c.type_probs)) eP = Math.max(eP, Math.abs(p[t] - v));
@@ -20,13 +21,13 @@ test("parity with Python: type probs, location mean, zone bin, hitter probs, rea
     assert.equal(zoneBin(h.x, h.z, h.sz_top, h.sz_bot), h.zone_bin);
     const hp = hitterProbs(face, c.ctx.stand, c.ctx, c.type, [h.x, h.z]);
     ["take", "whiff", "foul", "in_play"].forEach((k, i) => { eH = Math.max(eH, Math.abs(hp[k] - h.probs[i])); });
-    const sim = reaim(face.bank[c.reaim.type][c.reaim.index].sim, c.reaim.dx, c.reaim.dz);
-    assert.equal(sim.s.length, c.reaim.knots.s.length);
-    sim.s.forEach((row, i) => row.forEach((v, j) => { eR = Math.max(eR, Math.abs(v - c.reaim.knots.s[i][j])); }));
-    assert.equal(sim.T, c.reaim.knots.T);
+    const thrown = armPitch(face, c.type, c.flight.y), { s, T } = fly(thrown, c.flight.v0), e = s.at(-1);
+    eF = Math.max(eF, Math.hypot(e[0] - c.flight.end[0], e[2] - c.flight.end[2]) * 12, Math.abs(T - c.flight.T) * 1e3);
+    const aimed = flyTo(thrown, c.flight.target).s[0].slice(3);
+    eA = Math.max(eA, ...aimed.map((v, i) => Math.abs(v - c.flight.v0[i])));
   }
-  console.log(`parity max err: probs ${eP} loc ${eL} hitter ${eH} reaim ${eR}`);
-  assert.ok(eP < 1e-9 && eL < 1e-9 && eH < 1e-9 && eR < 1e-6);
+  console.log(`parity max err: probs ${eP} loc ${eL} hitter ${eH} flight ${eF} in, aim ${eA} ft/s`);
+  assert.ok(eP < 1e-9 && eL < 1e-9 && eH < 1e-9 && eF < 0.01 && eA < 0.005);
 });
 
 test("parity covers unseen levels and on-edge zone values", () => {
@@ -54,9 +55,9 @@ test("isStrike: plate half-width plus a ball radius, zone grown the same way", (
   assert.equal(isStrike(face, "R", [0, zn.bot_ft - 1.45 / 12 - 0.01]), false);
 });
 
-test("typeProbs renormalises over bank types", () => {
+test("typeProbs renormalises over his types", () => {
   const p = typeProbs(face, ctx0);
-  assert.deepEqual(Object.keys(p).sort(), Object.keys(face.bank).sort());
+  assert.deepEqual(Object.keys(p).sort(), Object.keys(face.types).sort());
   assert.ok(Math.abs(Object.values(p).reduce((a, b) => a + b) - 1) < 1e-12);
 });
 
@@ -124,11 +125,26 @@ test("avg batter: at-bats end and every kind of result occurs", () => {
   for (const d of ["ball", "called_strike", "swinging_strike", "foul", "hit_into_play"]) assert.ok(seen.has(d), d);
 });
 
-test("far target re-aims to the exact plate point", () => {
-  const e = face.bank.FF[0], out = reaim(e.sim, 3, 0), a = e.sim.s.at(-1), b = out.s.at(-1);
-  assert.ok(out.s.flat().every(Number.isFinite));
-  assert.ok(Math.abs(b[0] - a[0] - 3) < 1e-9 && Math.abs(b[2] - a[2]) < 1e-9);
-  assert.deepEqual(out.s[0].slice(0, 3), e.sim.s[0].slice(0, 3)); // release untouched
+test("a pitch is aimed at any target, from the sampled release", () => {
+  const p = armPitch(face, "FF", sampleArm(face, "FF", null, rng(5)));
+  for (const t of [[0, 2.5], [3, 2.5], [-2, 0.2]]) {
+    const { s } = flyTo(p, t), e = s.at(-1);
+    assert.ok(Math.hypot(e[0] - t[0], e[2] - t[1]) < 1e-5 && Math.abs(e[1] - 17 / 12) < 1e-9);
+    assert.deepEqual(s[0].slice(0, 3), p.release);
+    assert.ok(Math.abs(Math.hypot(...s[0].slice(3)) - p.speed_fps) < 1e-9);
+  }
+});
+
+test("sampleArm has the fitted mean and spread; a day shifts every pitch of that outing alike", () => {
+  const m = face.arm.types.FF, r = rng(6), n = 4000;
+  const draw = (day) => Array.from({ length: n }, () => sampleArm(face, "FF", day, r)[3]);
+  const avg = (v) => v.reduce((a, b) => a + b) / v.length;
+  const plain = draw(null), mu = avg(plain), sd = Math.sqrt(avg(plain.map((v) => (v - mu) ** 2)));
+  assert.ok(Math.abs(mu - m.mean[3]) < 4 * m.sd[3] / Math.sqrt(n), `${mu} ${m.mean[3]}`);
+  assert.ok(Math.abs(sd / m.sd[3] - 1) < 0.1, `${sd} ${m.sd[3]}`);
+  const day = { FF: [0, 0, 0, 2, 0, 0, 0, 0] };
+  assert.ok(Math.abs(avg(draw(day)) - m.mean[3] - 2 * m.sd[3]) < 4 * m.sd[3] / Math.sqrt(n));
+  assert.deepEqual(Object.keys(newOuting(face, r)).sort(), Object.keys(face.types).sort());
 });
 
 test("same seed, same at-bat", () => {
