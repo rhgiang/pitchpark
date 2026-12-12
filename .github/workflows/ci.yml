@@ -36,12 +36,6 @@ jobs:
 
   python:
     runs-on: ubuntu-latest
-    # One math thread per test worker: xdist already uses every core, and letting each
-    # worker's numpy/scipy/torch also spawn a thread per core makes them fight for the CPUs.
-    env:
-      OMP_NUM_THREADS: 1
-      OPENBLAS_NUM_THREADS: 1
-      MKL_NUM_THREADS: 1
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
