@@ -1,0 +1,50 @@
+# Runs every test on each pull request and on every push to main.
+# Two jobs in parallel: the web viewer (node) and the Python package.
+# No data is needed: tests use synthetic data, and the few that need a real
+# Statcast CSV (gitignored) skip themselves.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      # Full history: test/signed_off.test.js compares against a past commit.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # CPU-only torch (the default wheel bundles ~2 GB of CUDA we don't need);
+      # only the sequence-transformer tests use it.
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -e ".[dev]"
+      # -n auto: one test worker per CPU core (pytest-xdist).
+      - run: pytest -n auto -q --durations=10
