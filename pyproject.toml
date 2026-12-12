@@ -9,7 +9,7 @@ requires-python = ">=3.11"
 dependencies = ["numpy", "pandas", "scipy", "matplotlib", "pybaseball>=2.2.7", "scikit-learn"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pytest-xdist"]
 mcp = ["mcp>=2"]
 video = ["rtmlib", "onnxruntime", "opencv-python"]
 seq = ["torch"]
