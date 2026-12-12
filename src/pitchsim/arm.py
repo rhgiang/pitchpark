@@ -6,13 +6,17 @@ are not like that: 20-50% of the spread in release point, speed and spin is *bet
 
     y = mean[type] + sd[type] * (shared day + type day + scatter)
 
-over y = release x, z, extension, speed, spin rate, spin axis, push x, push z.
+over y = release x, z, extension, speed, spin rate, spin axis, push x, push z, miss x, miss z.
   shared day  one draw per outing, for every pitch type (his release slot today)
   type day    one draw per outing and type (his slider today)
   scatter     one draw per pitch (Gaussian mixture)
 "push" is the (x, z) acceleration spin and drag do not explain (M3). M3 predicts its average, which
 is right for "where does this pitch go" but makes a sim too regular: two pitches released alike
 moved alike to 0.2 in, real ones differ by about 2 in. Here push is drawn like everything else.
+
+"miss" is where the pitch crosses the plate minus the average spot for its situation (M6's
+LocationModel). It is in here because a miss is not independent of how the ball was thrown: one
+held on to too long has more extension AND ends up low. The model's covariance carries that link.
 
 Estimation is by moments (ANOVA), not full REML: with ~20-30 games per pitcher the covariances are
 noisy either way, and this is short. Ref: Searle, Casella & McCulloch, "Variance Components"
@@ -33,7 +37,7 @@ from pitchsim.generative import GRADED, circular_mean_deg, unwrap_deg
 from pitchsim.physics import simulate_batch
 from pitchsim.statcast import release_state
 
-ARM = GRADED + ["push_x", "push_z"]
+ARM = GRADED + ["push_x", "push_z", "miss_x", "miss_z"]
 AXIS = ARM.index("spin_axis")
 MIN_GAME = 5         # a game's mean of a type counts only from this many pitches
 MAX_COMPONENTS = 3
@@ -64,10 +68,10 @@ def _root(c: np.ndarray) -> np.ndarray:
 
 @dataclass
 class ArmModel:
-    """Fitted arm; `types[t]` has mean, sd (8,), and the scatter mixture (weights, means, roots)."""
+    """Fitted arm; `types[t]` has mean, sd (one number per ARM entry), and the scatter mixture (weights, means, roots)."""
     types: dict[str, dict]
-    day_shared: np.ndarray   # (8, 8) root: shared day = day_shared @ normal(8)
-    day_type: np.ndarray     # (8, 8) root
+    day_shared: np.ndarray   # square root of the shared-day covariance: shared day = day_shared @ normals
+    day_type: np.ndarray     # same, for the per-type day
 
     def to_json(self) -> dict:
         ls = lambda d: {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in d.items()}
@@ -76,7 +80,7 @@ class ArmModel:
 
 
 def fit_arm(train: pd.DataFrame, seed: int = 0) -> ArmModel:
-    """Fit on training pitches: needs game_pk, pitch_type, GRADED, push_x, push_z (every type >= 30 rows)."""
+    """Fit on training pitches: needs game_pk, pitch_type, the ARM columns (every type >= 30 rows)."""
     types, scatter, means, between, weight = {}, {}, {}, [], []
     for t, g in train.groupby("pitch_type"):
         y = g[ARM].to_numpy(float).copy()
@@ -125,7 +129,7 @@ def fit_arm(train: pd.DataFrame, seed: int = 0) -> ArmModel:
 
 
 def sample_outing(model: ArmModel, types: list[str], rng: np.random.Generator) -> np.ndarray:
-    """len(types) x 8 pitches of one outing (the browser's engine.js does the same; tests use this)."""
+    """len(types) x len(ARM) pitches of one outing (the browser's engine.js does the same; tests use this)."""
     shared = model.day_shared @ rng.normal(size=len(ARM))
     own = {t: model.day_type @ rng.normal(size=len(ARM)) for t in sorted(model.types)}
     out = []

@@ -2,7 +2,7 @@
 // statistics as scripts/m7_real_stats.py, compared to the real held-out interval.
 //   node scripts/m7_check.mjs [slug|--all]  -> results/m7/<slug>-sim.json, results/m7/checks.csv
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
-import { rng, newAtBat, throwPitch, isStrike } from "../web/src/face/engine.js";
+import { rng, newAtBat, newOuting, throwPitch, isStrike } from "../web/src/face/engine.js";
 
 const ROOT = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const OUT = `${ROOT}results/m7`, N_AB = 20000, SEED = 0;
@@ -17,7 +17,7 @@ function simulate(face, shareL) {
   for (const s of ["L", "R"]) S[s] = { n_ab: 0, pitches: 0, zone: 0, fps: 0, end: { strikeout: 0, walk: 0, in_play: 0 }, mix: {} };
   for (let i = 0; i < N_AB; i++) {
     const stand = r() < shareL ? "L" : "R", st = S[stand];
-    let ab = newAtBat(face, { stand, batter: "avg", count: "0-0", id: `sim-${i}` });
+    let ab = newAtBat(face, { stand, batter: "avg", count: "0-0", day: newOuting(face, r), id: `sim-${i}` });
     while (!ab.event) {
       const { ab: nx, pitch } = throwPitch(face, ab, r);
       st.pitches++;

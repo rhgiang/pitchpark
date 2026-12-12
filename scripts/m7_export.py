@@ -1,12 +1,12 @@
-"""M7 "Face the pitcher" export: per-pitcher static JSON the browser engine reads (schema face-2).
+"""M7 "Face the pitcher" export: per-pitcher static JSON the browser engine reads (schema face-3).
 
     python scripts/m7_export.py --all                    # 8 pitchers -> web/public/data/face/<slug>.json
     python scripts/m7_export.py sale-chris
     python scripts/m7_export.py --synthetic --out web/test/fixtures/face-synthetic.json
 
-Everything is fitted on split_by_game(seed=0) TRAINING games: the arm (arm.py) and M1's drag and
-spin efficiency on the newest season, M6 pitch type / location / average hitter on all seasons
-pooled. The file holds only model parameters; the browser draws and flies every pitch itself
+Everything is fitted on split_by_game(seed=0) TRAINING games: M1's drag and spin
+efficiency and the arm (arm.py: release, push and how far each pitch misses M6's average spot) on
+the newest season, M6 pitch type / average location / average hitter on all seasons pooled. The file holds only model parameters; the browser draws and flies every pitch itself
 (web/src/face/). Synthetic output may only go under web/test/fixtures/.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ import m6_location
 import m7_hitter
 from pitchsim.data import RAW_DIR, add_air_density, fetch_game_conditions, load_seasons
 from pitchsim.export import KNOT_S, write_json
-from pitchsim.arm import fit_arm, movement_push
+from pitchsim.arm import ARM, fit_arm, movement_push
 from pitchsim.face import aim_velocities
 from pitchsim.generative import FEATURES as M2_FEATURES, MIN_TRAIN
 from pitchsim.physics import PhysicsParams, air_density, simulate
@@ -66,9 +66,8 @@ def _softmax_coef(lr):
 def load_real(slug: str, held_out=None):
     """(newest-season cleaned frame with rho, pooled context+location frame, season, raw).
 
-    held_out: game_pks no model may train on (a `split` column, which split_by_game obeys). The
-    default is each frame's own random split, and those differ: the arm's training games
-    overlap M6's held-out ones. A test of the whole sim must pass one shared set of games.
+    held_out: game_pks no model may train on (a `split` column, which split_by_game obeys).
+    Default: build() uses M6's random split for the arm as well.
     """
     pid, _ = SLUGS[slug]
     raw = load_seasons(sorted(RAW_DIR.glob(f"{pid}_*.csv")))
@@ -92,6 +91,11 @@ def build(slug: str, synthetic: bool, held_out=None) -> dict:
     else:
         new, pooled, season, raw = load_real(slug, held_out)
         short = SLUGS[slug][1]
+
+    # One set of held-out games for every model. Each frame's own random split would differ, so the
+    # arm (which now places the pitches too) would train on games M7's checks hold out.
+    held = split_by_game(pooled, seed=SEED)[1]["game_pk"]
+    new = new.assign(split=np.where(new["game_pk"].isin(held), "test", "train"))
 
     # --- M2 + M3 on the newest season's training games
     train_new, _, fits, _ = fit_pitch_types(new, new["rho"].to_numpy())
@@ -122,11 +126,15 @@ def build(slug: str, synthetic: bool, held_out=None) -> dict:
     alpha = m6_location.tune(train_loc[train_loc["pitch_type"].isin(types)])
     locs = {t: LocationModel(alpha=alpha).fit(train_loc[train_loc["pitch_type"] == t]) for t in types}
 
-    # --- arm: release + push, with day effects
+    # --- arm: release + push + miss, with day effects
+    key = ["game_pk", "at_bat_number", "pitch_number"]
     rho = float(np.median(train_new["rho"]))
     arm_train = []
     for t in types:
         g = train_new[train_new["pitch_type"] == t]
+        at = train_loc[train_loc["pitch_type"] == t]
+        miss = at[["x_ft", "z_ft"]].to_numpy() - locs[t].mean(at)
+        g = g.merge(at[key].assign(miss_x=miss[:, 0], miss_z=miss[:, 1]), on=key, validate="1:1")
         push = movement_push(g, fits[t].cd, fits[t].eff, rho)
         arm_train.append(g.assign(push_x=push[:, 0], push_z=push[:, 1]))
     model = fit_arm(pd.concat(arm_train), seed=SEED)
@@ -170,7 +178,7 @@ def build(slug: str, synthetic: bool, held_out=None) -> dict:
         return float(v.median()) if len(v) else None
 
     out = {
-        "meta": {"schema": "face-2", "synthetic": synthetic, "label": LABEL, "seed": SEED,
+        "meta": {"schema": "face-3", "synthetic": synthetic, "label": LABEL, "seed": SEED,
                  "knot_s": KNOT_S, "season": season, "train_games": int(train_new["game_pk"].nunique())},
         "pitcher": {"name": str(raw["player_name"].iloc[0]), "id": int(raw["pitcher"].iloc[0]),
                     "throws": str(raw["p_throws"].iloc[0])},
@@ -180,8 +188,7 @@ def build(slug: str, synthetic: bool, held_out=None) -> dict:
         "seq": {"features": SEQ_FEATURES, "categories": _cats(enc, SEQ_FEATURES), "classes": types,
                 "coef": w.tolist(), "intercept": b.tolist(), "floor": FLOOR, "C": C},
         "location": {t: {"features": locs[t].features, "categories": _cats(locs[t].enc, locs[t].features),
-                         "coef": locs[t].ridge.coef_.tolist(), "intercept": locs[t].ridge.intercept_.tolist(),
-                         "cov": locs[t].cov.tolist()} for t in types},
+                         "coef": locs[t].ridge.coef_.tolist(), "intercept": locs[t].ridge.intercept_.tolist()} for t in types},
         "hitter": hitter, "zone": zone, "arm": {"rho": rho, **model.to_json()}}
     if synthetic:
         out["parity"] = parity(out, seq, locs, hit_model if hitter["L"]["kind"] == "model" else hit_table)
@@ -219,11 +226,11 @@ def parity(out: dict, seq: LogisticSeq, locs: dict, hit) -> list[dict]:
         zb = str(zone_bin(hd["x_ft"], hd["z_ft"], hd["sz_top"], hd["sz_bot"]).iloc[0])
         hp = hit.predict(hd.assign(zone_bin=zb))[0]
         a = out["arm"]["types"][t]
-        y = np.array(a["mean"]) + np.array(a["sd"]) * rng.normal(size=8)
+        y = np.array(a["mean"]) + np.array(a["sd"]) * rng.normal(size=len(ARM))
         p = PhysicsParams(cd=a["cd"], spin_efficiency=a["eff"], rho=out["arm"]["rho"])
         pos = np.array([y[0], 60.5 - y[2], y[1]])
-        v, _, _, _ = aim_velocities(pos[None], [y[3] / FT_PER_S_TO_MPH], [y[4]], [y[5]], p, y[None, 6:], [x, z])
-        tr = simulate(pos, v[0], y[4], y[5], p, extra_acc=y[6:])
+        v, _, _, _ = aim_velocities(pos[None], [y[3] / FT_PER_S_TO_MPH], [y[4]], [y[5]], p, y[None, 6:8], [x, z])
+        tr = simulate(pos, v[0], y[4], y[5], p, extra_acc=y[6:8])
         rows.append({"ctx": ctx, "type": t, "type_probs": dict(zip(types, probs.tolist())),
                      "loc_mean": locs[t].mean(df)[0].tolist(),
                      "hitter": {"x": x, "z": z, "sz_top": zn["top_ft"], "sz_bot": zn["bot_ft"],

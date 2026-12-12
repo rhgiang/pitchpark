@@ -12,10 +12,10 @@ def _truth(seed=0, games=150, n=30):
     rng = np.random.default_rng(seed)
     rows = []
     for g in range(games):
-        day = rng.normal(0, SHARED, 8)
+        day = rng.normal(0, SHARED, len(ARM))
         for t in ("FF", "SL"):
-            own = rng.normal(0, OWN, 8)
-            y = day + own + rng.normal(0, 1, (n, 8)) + 100
+            own = rng.normal(0, OWN, len(ARM))
+            y = day + own + rng.normal(0, 1, (n, len(ARM))) + 100
             rows.append(pd.DataFrame(y, columns=ARM).assign(game_pk=g, pitch_type=t))
     return pd.concat(rows, ignore_index=True)
 
@@ -39,3 +39,13 @@ def test_sampled_outings_have_the_fitted_share_of_variance():
     y = np.concatenate([sample_outing(m, ["FF"] * 30, rng) for _ in range(300)])
     want = (SHARED ** 2 + OWN ** 2) / (SHARED ** 2 + OWN ** 2 + 1)
     assert abs(icc(y[:, 3], np.repeat(np.arange(300), 30)) - want) < 0.12
+
+
+def test_a_miss_stays_linked_to_the_release():
+    d = _truth()
+    d["miss_z"] = 100 - 0.6 * (d["release_extension"] - 100) + 0.8 * np.random.default_rng(3).normal(size=len(d))
+    m, rng = fit_arm(d), np.random.default_rng(4)
+    y = np.concatenate([sample_outing(m, ["FF"] * 30, rng) for _ in range(300)])
+    i, j = ARM.index("release_extension"), ARM.index("miss_z")
+    real = np.corrcoef(d["release_extension"], d["miss_z"])[0, 1]
+    assert real < -0.5 and abs(np.corrcoef(y[:, i], y[:, j])[0, 1] - real) < 0.1

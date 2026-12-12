@@ -79,14 +79,14 @@ def _build_fold(args) -> str:
     return f"{slug} fold {k}: {sorted(face['types'])}"
 
 
-def simulate(slug: str, real: pd.DataFrame) -> pd.DataFrame:
+def simulate(slug: str, real: pd.DataFrame, seed: int = 1000) -> pd.DataFrame:
     """Sim pitches for every real at-bat, each thrown by the fold's sim that never saw that game."""
     jobs, types = [], {}
     for k in range(K):
         face = OUT / "faces" / f"{slug}-{k}.json"
         types[k] = set(json.loads(face.read_text())["types"])
         a = real[real["fold"] == k].drop_duplicates(["game_pk", "at_bat"])
-        jobs.append({"face": str(face), "seed": 1000 + k,
+        jobs.append({"face": str(face), "seed": seed + k,
                      "abs": [{"game_pk": int(r.game_pk), "at_bat": int(r.at_bat), "stand": r.stand, "tto": "1"}
                              for r in a.itertuples()]})
     (OUT / "jobs.json").write_text(json.dumps(jobs))

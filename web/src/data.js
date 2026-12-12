@@ -20,11 +20,11 @@ export function loadPitcher(slug) {
   return once(`/data/${slug}.json`, async () => expandPitcher(await getJson(`/data/${slug}.json`)));
 }
 
-/** One pitcher's Sim model (face-2: scripts/m7_export.py). Rejects on a missing file (Vite's SPA fallback included) or another schema. */
+/** One pitcher's Sim model (face-3: scripts/m7_export.py). Rejects on a missing file (Vite's SPA fallback included) or another schema. */
 export function loadFace(slug) {
   return once(`/data/face/${slug}.json`, async () => {
     const f = await getJson(`/data/face/${slug}.json`);
-    if (f?.meta?.schema !== "face-2") throw new Error(`face data schema ${f?.meta?.schema} is not supported`);
+    if (f?.meta?.schema !== "face-3") throw new Error(`face data schema ${f?.meta?.schema} is not supported`);
     return f;
   });
 }
