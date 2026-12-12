@@ -431,7 +431,13 @@ async function warmUp() {
   const hidden = [ball, ghost, trail, ghostTrail, noSpinLine].filter((o) => !o.visible);
   hidden.forEach((o) => { o.visible = true; });
   try {
-    await Promise.race([renderer.compileAsync(scene, camera), new Promise((r) => setTimeout(r, 3000))]);
+    // Not renderer.compileAsync: after a timeout its own polling keeps running, and a material
+    // disposed meanwhile (the zone is rebuilt as soon as a pitch is shown) has no program, so it
+    // throws inside three's timer, where no try/catch can reach. This wait stops at the deadline
+    // and counts a disposed material as done.
+    const materials = [...renderer.compile(scene, camera)];
+    const ready = () => materials.every((m) => renderer.properties.get(m).currentProgram?.isReady() ?? true);
+    for (const end = performance.now() + 3000; !ready() && performance.now() < end;) await new Promise((r) => setTimeout(r, 10));
   } catch (err) {
     console.warn("shader warm-up skipped:", err);
   } finally {
